@@ -1,0 +1,5 @@
+app/target/
+__pycache__/
+*.pyc
+.venv/
+*.db
