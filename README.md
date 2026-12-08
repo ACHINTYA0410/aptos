@@ -6,10 +6,41 @@ Holds cart stock for 5 minutes, checks out through a crash-safe saga (confirm ho
 allocate → confirm), and allocates for fewest shipments, then shortest distance. Two replicas
 sit behind nginx, and either can be killed with `kill -9` at any point.
 
+**Start here:** [docs/design.pdf](docs/design.pdf) (3 pages; source [docs/design.md](docs/design.md)), then
+[docs/decisions-notes.md](docs/decisions-notes.md). Test names, benchmark tables and drill details:
+[docs/design-appendix.md](docs/design-appendix.md).
+
+## At a glance
+Measured in Docker on two replicas (details in [Latest results](#latest-results)):
+- **Zero oversell:** 5,000 concurrent checkouts compete for 1,200 units; exactly 1,200 are sold,
+  none twice, and none are left unsold. Postgres CHECK constraints
+  enforce the invariant too, so a bug in either replica fails the write instead of overselling.
+- **Crash-safe checkout:** app1 is halted at each of 11 saga steps (with every charge succeeding,
+  then with every charge declined). app2 finishes every order exactly once: charged once or not
+  at all, and stock exact.
+- **Replica loss:** `kill -9` of app1, of app2, and of both at once under load. Every request
+  gets an answer, reserved stock is back to 0 six minutes after the kill, and every invariant
+  check passes.
+- **Idempotency:** 500 replays per run are byte-identical and create no orders, including
+  replays that land on the other replica.
+- **Allocation:** split shipments fall from greedy's 100% to 18.4% on a greedy-tempting set,
+  and from 99.6% to 75.2% on random orders; p99 planning time is 3.25 ms or less. The optimizer
+  matches a brute-force search on 2,000 random cases.
+- **Not done:** hot-SKU batching (Level 3). This machine couldn't measure a gain, so I didn't
+  build it; see [Known limits](#known-limits).
+
+Design choices worth a look:
+- A payment provider's `NOT_FOUND` is not treated as "not charged": the charge may still be in
+  flight, so it is re-sent with the same id, which the provider dedupes.
+- A stored idempotent response can never be overwritten; a database trigger enforces it.
+- A test showed that a fixed 3 retries gave false "out of stock" answers under contention (95-97
+  of 100 buyers served). The retry bound now comes from the stock snapshot, and all 100 are served.
+
 ## Prerequisites
 - Docker with Compose v2 (runs everything, including the Testcontainers tests)
 - To build and test on the host: JDK 21 and Maven 3.9+
 - To run the harness: Python 3.11, then `pip install -r harness/requirements.txt`
+- On Windows, run the `.sh` scripts from Git Bash (not WSL)
 
 Ports on the host: nginx 8080, mock payment 8000, Postgres **15432** (not 5432, so a locally
 installed Postgres can't capture the harness's connections; `harness/preflight.py` checks this).
@@ -121,6 +152,9 @@ clients (~68 req/s with 10), so the checkouts/s below say nothing about the appl
 Tests: `mvn -q test` with Testcontainers: 61 tests, 0 failures (SchemaConstraints 10,
 AllocatorProperties 1 = 2,000 random cases vs brute force, OptimalAllocator 9, Checkout 21,
 Idempotency 7, Reservation 13). Mock provider: 10 pytest tests pass.
+
+Exact counts vary from run to run (payment outcomes and timing are random). The PASS/FAIL
+checks, the 1,200 of 1,200 units sold and the 0 replay mismatches must not.
 
 ### run_all.sh
 All 10 steps PASS, exit 0 (latest run: from a fresh unzip of the submission zip, 8 Dec ~19:31):
