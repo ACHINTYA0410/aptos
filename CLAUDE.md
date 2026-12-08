@@ -79,8 +79,10 @@ When you make a design choice, tell me the alternative and why you didn't pick i
   deepening over node subsets with branch-and-bound; at most 30 candidate nodes and a
   50 ms budget, after which the best plan found or greedy is used and the explanation
   says so. Can cost optimality, never correctness.
-- Idempotency wait policy for in-progress keys: the claim commits on its own, so the other
-  replica sees it. A replay polls every 50 ms for up to 10 s, then returns 409
-  REQUEST_IN_PROGRESS with Retry-After (not stored). /reservations claims have a 30 s lease
-  and are taken over if their replica died; for /checkout, saga recovery writes the response.
+- Idempotency wait policy for in-progress keys: the claim is committed before the work that
+  can be slow, so the other replica sees it. /reservations claims the key in its own
+  transaction with a 30 s lease, and the claim is taken over if its replica died. /checkout
+  claims the key together with the PENDING order in one transaction (one key, one order); that
+  claim has no lease, and the saga or its recovery writes the response. A replay polls every
+  50 ms for up to 10 s, then returns 409 REQUEST_IN_PROGRESS with Retry-After (not stored).
   A DB trigger stops a stored response from ever being overwritten.

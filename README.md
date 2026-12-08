@@ -1,6 +1,6 @@
 # Aptos P1: omnichannel inventory reservation and allocation
 
-Repository: <GITHUB_LINK>
+Repository: https://github.com/ACHINTYA0410/aptos
 
 Holds cart stock for 5 minutes, checks out through a crash-safe saga (confirm hold → charge →
 allocate → confirm), and allocates for fewest shipments, then shortest distance. Two replicas
@@ -40,10 +40,11 @@ Each script on its own (run from `harness/`):
 | `preflight.py` | Stops the run unless the harness reaches the compose Postgres 16 (with our schema), the mock provider, and both replicas through nginx |
 | `seed.py --seed N` | Wipes the database, then seeds 5 warehouses, 200 stores and 50 scarce SKUs (exactly 1,200 sellable units), the brief's W1/S7/W2 example, and CRASH-SKU (200 units at W1) for the crash matrix |
 | `load.py [--n 5000] [--hot]` | Concurrent inline checkouts through nginx; prints per-SKU sell-through; then replays 500 keys and checks they are byte-identical and create no new orders |
-| `check_invariants.py [--payments] [--expect-no-reserved]` | Prints a PASS/FAIL table straight from Postgres (and the mock provider) |
+| `check_invariants.py [--payments] [--expect-no-reserved] [--expect-final]` | Prints a PASS/FAIL table straight from Postgres (and the mock provider) |
 | `watch.py` | Prints stock totals, orders by state and violations once a second |
 | `crash_matrix.sh` | Halts app1 (`Runtime.halt`, like `kill -9`) at every saga step, with payments always CHARGED and then always DECLINED; app2 must finish each order exactly once |
-| `chaos.sh` | `docker kill -s KILL` app1 mid-load, waits until 6 minutes after the kill, then asserts reserved = 0 and all invariants hold |
+| `chaos.sh` | `docker kill -s KILL` of one replica mid-load (`TARGET=app2 bash chaos.sh` for app2; default app1), waits until 6 minutes after the kill, then asserts reserved = 0 and all invariants hold |
+| `kill_both.sh` | `docker kill -s KILL` of app1 AND app2 mid-load, starts both 10 s later, waits until 6 minutes after the kill, then asserts every order is final, reserved = 0 and all invariants hold (not part of `run_all.sh`) |
 | `alloc_bench.py` | Greedy vs ours on an adversarial set (built to tempt greedy) and a neutral set (random orders on the seeded network) |
 
 ## kill -9 demo
@@ -58,6 +59,8 @@ curl -s -XPOST localhost:8080/checkout -H 'Idempotency-Key: demo-1' -H 'Content-
 docker compose up -d --no-deps --force-recreate app1      # back to normal (CRASH_AT unset)
 bash harness/crash_matrix.sh                              # every crash point, both payment outcomes
 bash harness/chaos.sh                                     # real docker kill -s KILL under load
+TARGET=app2 bash harness/chaos.sh                         # same, killing app2
+bash harness/kill_both.sh                                 # both replicas killed mid-load, then started
 ```
 Crash points: `AFTER_ORDER_CREATED`, `AFTER_CHARGE_CALL`, and `AFTER_<state>` for any saga state
 (`AFTER_RESERVATION_CONFIRMED`, `AFTER_PAYMENT_PENDING`, `AFTER_PAID`, `AFTER_ALLOCATED`,
@@ -92,6 +95,23 @@ Errors common to every write endpoint: `400 IDEMPOTENCY_KEY_REQUIRED`, `400 INVA
 `422 IDEMPOTENCY_KEY_REUSED`, and `409 REQUEST_IN_PROGRESS` with `Retry-After`. That last one
 is not stored, so retry with the same key.
 
+## Brief coverage
+| Item | Status | Evidence |
+|---|---|---|
+| **L1** Reserve with 5-minute expiry; zero oversell on two replicas | Done | `ReservationTest` (`holdTakesStockAndExpiryReturnsIt`, `lastUnitRaceHasExactlyOneWinner`, `aHundredUnitsOnFiveNodesGoToExactlyAHundredBuyers`); `CheckoutTest.lastUnitRaceAcrossTwoAppInstances`; DB CHECK constraints; load: 1,200 of 1,200 units sold, all invariants PASS |
+| **L1** Checkout saga with undo on decline | Done | `CheckoutTest.declineReturnsStockToItsExactPriorLevel`; crash matrix, payments declined: stock unchanged, hold RELEASED, 0 charged |
+| **L1** Idempotency keys on every write | Done | `IdempotencyTest` (7 tests); every load run: 500 replays, 0 differ, 0 new orders |
+| **L2** Payment "unknown" handling | Done | `timeoutReturns202AndRecoveryFinishesTheOrder`, `notFoundIsNotNotChargedAndALateOriginalChargeTakesNoSecondPayment`, `unresolvedPaymentPastDeadlineIsRefundedAndReleased`; load: 5.3% unknown, all resolved |
+| **L2** Allocation strictly beats greedy on the split-shipment set | Done | `alloc_bench.py`: split rate 18.4% vs greedy 100% (adversarial), 75.2% vs 99.6% (neutral); 0 orders with more shipments than greedy |
+| **L2** Recovers after kill -9 with no leaked reservations | Done | Crash matrix 11/11 points; `chaos.sh` (app1 and app2) and `kill_both.sh`: reserved = 0 six minutes after the kill |
+| **L3** Hot-SKU handling with measured gain | **Not done** | Not built: this machine caps even `GET /health` at ~35 req/s with 200 clients, so no gain could be measured, and I did not want to claim an unmeasured one |
+| **L3** Allocation explanation API | Done | `GET /orders/{id}/allocation`, `POST /admin/allocation/compare`; `briefExampleShipsOnceFromTheFartherWarehouse`, `allocationCompareRunsBothAllocatorsOnTheBriefExample` |
+| **DoD** 5,000 concurrent checkouts, 50 SKUs, 1,200 units; invariant holds | Done | `run_all.sh` load: 5,000 answered, 1,200 of 1,200 sold, 10/10 invariant checks PASS |
+| **DoD** 500 replays identical | Done | 500 checked, 0 differ, 0 new orders |
+| **DoD** Kill a replica: reserved = 0 after 6 minutes | Done | `chaos.sh`: "PASS reserved stock is 0" (app1 in `run_all.sh`; app2 run separately) |
+| **DoD** Split-shipment rate at or below greedy | Done | See L2 allocation row |
+| **DoD** Level 3 | Partly | Explanation API done; hot-SKU handling not done |
+
 ## Latest results
 Machine: Windows 11 Home, AMD Ryzen 5 7530U, 15.4 GB RAM; Docker Desktop 4.102 (engine
 29.10.1) on WSL2, VM with 12 CPUs and 7.4 GiB. **Absolute throughput is machine-bound:** on
@@ -103,7 +123,7 @@ AllocatorProperties 1 = 2,000 random cases vs brute force, OptimalAllocator 9, C
 Idempotency 7, Reservation 13). Mock provider: 10 pytest tests pass.
 
 ### run_all.sh
-All 10 steps PASS, exit 0 (log of the final run before packaging):
+All 10 steps PASS, exit 0 (latest run: from a fresh unzip of the submission zip, 8 Dec ~19:31):
 ```
 === SUMMARY ===
 PASS  compose up
@@ -119,14 +139,14 @@ PASS  allocation benchmark
 ```
 | | load | chaos (app1 `docker kill -s KILL` mid-load) |
 |---|---|---|
-| 201 CONFIRMED | 428 | 433 |
-| 202 PAYMENT_UNKNOWN (later resolved by recovery) | 31 | 26 |
-| 402 PAYMENT_DECLINED | 75 | 81 |
-| 409 OUT_OF_STOCK | 4,466 | 4,460 |
+| 201 CONFIRMED | 432 | 421 |
+| 202 PAYMENT_UNKNOWN (later resolved by recovery) | 29 | 37 |
+| 402 PAYMENT_DECLINED | 83 | 72 |
+| 409 OUT_OF_STOCK | 4,456 | 4,470 |
 | Sellable units sold / left / reserved | 1,200 / 0 / 0 | 1,200 / 0 / 0 |
 | Replays: checked / differ / new orders | 500 / 0 / 0 | 500 / 0 / 0 |
 | Invariant checks | 10/10 PASS | 11/11 PASS, including reserved = 0 six minutes after the kill |
-| Throughput (machine-bound, see above) | 33/s, p50 4.2 s | 36/s, p50 3.9 s |
+| Throughput (machine-bound, see above) | 36/s, p50 3.9 s | 36/s, p50 3.8 s |
 
 ### Crash matrix (app1 halted at each step; app2 recovers)
 ```
@@ -154,7 +174,7 @@ where it was, even when the replica dies mid-saga.
 | Neutral (random orders, network from `seed.py --seed 44`) | greedy | 99.6% | 3.38 | 46.9 |
 | | ours | **75.2%** | **1.86** | 56.8 |
 
-Planning time (ours): adversarial p50 0.57 ms / p99 2.28 ms; neutral p50 0.78 ms / p99 2.60 ms.
+Planning time (ours): adversarial p50 0.62 ms / p99 3.25 ms; neutral p50 0.64 ms / p99 3.07 ms.
 Bound hit: adversarial 0 of 500; neutral 149 of 500 (more than 30 nodes held one of the order's
 SKUs, so the search saw the 30 most useful). Ours never used more shipments than greedy. Fewer
 shipments cost distance: consolidating pulls in farther nodes, which is the brief's priority
@@ -162,17 +182,33 @@ order (shipments first, then distance).
 
 ### Payment "unknown" and the mock's capacity
 Designed: 5% of charges time out with an unknown result. Measured share of paid checkouts that
-answered `202 PAYMENT_UNKNOWN` in a normal 5,000-checkout load: **5.8%** (31 of 534) in the final run, 5.6% (30 of 539) in the run before it. Before
-the mock was fixed it was 6.6-19.6%: the mock synced SQLite to disk on every charge on its
+answered `202 PAYMENT_UNKNOWN` in a normal 5,000-checkout load: **5.3%** (29 of 544) in the latest
+run. Before the mock was fixed it was 6.6-19.6%: the mock synced SQLite to disk on every charge on its
 event-loop thread, so bursts queued and our 2 s client timeout fired. Every unknown was
 resolved by recovery (no order left PAYMENT_UNKNOWN, reserved back to 0).
 
 ### Sell-through (`load.py`, normal run)
-All 1,200 sellable units sold, 0 left, 0 reserved; 2.63 units per confirmed order; 0 SKUs that
+All 1,200 sellable units sold, 0 left, 0 reserved; 2.61 units per confirmed order; 0 SKUs that
 answered 409 while units were left. The ~4,450 `409 OUT_OF_STOCK` are real: 5,000 carts ask
 for roughly 12,000 units. A 200/100-buyer test on 5 nodes found that the old fixed 3 re-plan
 attempts gave false 409s under contention (95-97 of 100 buyers served); re-planning is now
 bounded by the units in the first snapshot + 3 and serves all 100.
+
+### Replica kill drills (not part of `run_all.sh`; run separately on a fresh seed)
+| | `TARGET=app2 bash chaos.sh` | `bash kill_both.sh` (both killed, started 14 s later) |
+|---|---|---|
+| Checkouts answered | 5,000 of 5,000 | 5,000 of 5,000 |
+| 201 / 202 / 402 / 409 | 433 / 28 / 83 / 4,456 | 435 / 27 / 73 / 4,465 |
+| Sellable units sold / left / reserved | 1,200 / 0 / 0 | 1,200 / 0 / 0 |
+| Replays: checked / differ / new orders | 500 / 0 / 0 | 500 / 0 / 0 |
+| Every order final 6 minutes after the kill | not checked | PASS |
+| Reserved = 0 six minutes after the kill | PASS | PASS |
+| Invariant checks | 11/11 PASS | 12/12 PASS |
+
+While both replicas are down nginx answers 502 and `load.py` retries with the same key; after
+the restart the recovery workers finish the orphaned orders. A Postgres restart and a 30 s
+payment outage mid-load were each run once by hand (reserved back to 0 about 40 s and 70 s
+later, invariants held) and are not scripted.
 
 ### Hot-SKU handling (Level 3): measured "not built"
 Not built. Every throughput number on this machine is capped by the client/network path (see
@@ -200,9 +236,14 @@ a measured gain. Row-lock waits on hot rows were not sampled under `load.py --ho
 ## With another week
 - Measure `load.py --hot` on a Linux host with pg_stat_activity sampling; build per-SKU batching
   only if row-lock waits dominate.
-- Run the remaining failure drills in Docker as scripts: Postgres restart and mock outage
-  mid-load, `kill -9` of app2, both replicas killed and restarted.
+- Script the Postgres restart and payment outage drills (so far run once by hand).
 - TTL cleanup job for idempotency keys and old events.
 - Re-optimise allocation at checkout, keeping the original hold as the fallback.
 - Metrics: saga state counts, lease takeovers, payment-unknown age, sweeper lag.
 - Authentication on `/admin/*`.
+
+## How this was built
+I built this with Claude Code as an AI assistant, which the guidelines allow. The design
+decisions are mine and are recorded in `docs/decisions-notes.md`. I worked uncommitted at
+first, so the first 7 commits were made together at 19:42 on 8 Dec; later commits are
+incremental.

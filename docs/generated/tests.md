@@ -77,9 +77,10 @@
 | seed.py | Reproducible network: 5 WH + 200 stores + W1/S7/W2, exactly 1,200 sellable scarce units, plus CRASH-SKU (200 at W1) for the crash matrix |
 | load.py | 5,000 concurrent checkouts with client retries; per-SKU sell-through (sellable, sold, reserved, left, 409s) and suspect false out-of-stock; 500 replays byte-identical, no new orders |
 | load.py --hot | Same, all traffic on 3 SKUs (hot-row contention) |
-| check_invariants.py | Conservation, safety, reserved = live holds, sold = shipped, shipments only for sold orders, key/response consistency, payments reconcile (--payments), reserved = 0 (--expect-no-reserved) |
+| check_invariants.py | Conservation, safety, reserved = live holds, sold = shipped, shipments only for sold orders, key/response consistency, payments reconcile (--payments), reserved = 0 (--expect-no-reserved), every order final (--expect-final) |
 | watch.py | Violations stay 0 every second during runs |
 | crash_matrix.py / .sh | Real JVM halt (CRASH_AT) in Docker. Payments CHARGED: 6 points -> CONFIRMED, charged once. Payments DECLINED: 5 points -> PAYMENT_DECLINED, charged 0, hold RELEASED, nothing sold. Reserved 0 and replay identical after every point |
-| chaos.sh | docker kill -s KILL app1 mid-load; all answered, replays match, reserved = 0 at +6 min, invariants + payments |
+| chaos.sh (TARGET=app1 default, or app2) | docker kill -s KILL of that replica mid-load; all answered, replays match, reserved = 0 at +6 min, invariants + payments |
+| kill_both.sh | docker kill -s KILL of app1 AND app2 mid-load, both started 10 s later; all answered, replays match, every order final, reserved = 0 at +6 min, invariants + payments |
 | alloc_bench.py | Adversarial set (500 greedy-tempting orders) and neutral set (500 random orders on the seeded network): split rate, avg shipments/distance, p50/p99 planning, bound hits; never more shipments than greedy |
 | run_all.sh | Everything above in order with a PASS/FAIL summary |

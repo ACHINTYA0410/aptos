@@ -70,6 +70,8 @@ flowchart LR
         h6[chaos.sh]
         h7[alloc_bench.py]
         h8[run_all.sh]
+        h9[preflight.py]
+        h10[kill_both.sh]
     end
 
     h1 --> pg
@@ -81,5 +83,8 @@ flowchart LR
     h5 --> nginx
     h5 --> mapi
     h5 -.->|recreate app1 with CRASH_AT| app1
-    h6 -.->|docker kill -s KILL| app1
+    h6 -.->|docker kill -s KILL, TARGET=app1 or app2| app1
+    h10 -.->|docker kill -s KILL both, then start| app2
+    h9 --> nginx
+    h9 --> pg
     h7 --> nginx

@@ -1,0 +1,43 @@
+# Decisions
+
+- **Holds live per node.** A reservation runs the allocator and holds units on specific (node, sku) rows.
+  - Why: the invariant is checked per node, so it stays exact, and allocation can't fail after the card is charged.
+  - Cost: nodes are chosen at reservation time and not re-optimised at checkout.
+- **Zero oversell comes from one conditional UPDATE per line** (`WHERE available - safety_stock >= qty`), with rows locked in (node_id, sku) order.
+  - Why: only the touched rows are locked, and the fixed order means no deadlocks.
+- **A lost race is re-planned, not rejected.** On a 0-row UPDATE: roll back to a savepoint, re-read, re-plan. The retries are bounded by the units in the first snapshot + 3.
+  - Why: each lost race means another cart took a unit, so a real shortage always shows up within that bound. My earlier fixed limit of 3 gave false 409s.
+- **409 OUT_OF_STOCK only when the snapshot shows a real shortage.**
+  - Why: a cart shouldn't be refused while another node still has the stock.
+- **DB CHECK constraints back up the invariant.**
+  - Why: a bug in either replica fails the write instead of overselling.
+- **Postgres `now()` for every expiry, lease and deadline.**
+  - Why: two replicas' clocks can disagree; the database's clock is the only one both see.
+- **The expiry sweeper runs on both replicas every 1 s with FOR UPDATE SKIP LOCKED, and touches only HELD rows.**
+  - Why: no API call is needed, either replica can die, and checkout moves a hold to CHECKING_OUT first, so the two never race.
+- **Saga state is persisted before every external call.**
+  - Why: whoever resumes can see that a call may have been made.
+- **Saga lease of 30 s; a recovery worker on both replicas picks up expired leases (SKIP LOCKED).**
+  - Why: a kill -9'd request thread can't finish its order, so someone else must.
+- **Each saga step claims the order row with SELECT ... FOR UPDATE and checks its state and lease owner.**
+  - Why: a step runs once even if two drivers race.
+- **Payment unknown: PAYMENT_PENDING is written first, and charge_id = order id.** A timeout leads to PAYMENT_UNKNOWN, and the stock stays held.
+  - Why: the provider dedupes on the id, so a retry can't charge twice.
+- **Reconcile with GET /charges/{id}:** CHARGED continues, DECLINED releases, NOT_FOUND re-sends with the same id.
+  - Why: NOT_FOUND may mean "still in flight", not "not charged".
+- **Deadline of 4 minutes:** refund if charged, release, FAILED.
+  - Why: an unknown payment can't hold stock forever.
+- **A refund that arrives first blocks a late charge (tombstone).**
+  - Why: a charge landing after its refund must take nothing.
+- **Allocation order: fewest shipments, then distance, then node ids.**
+  - Why: the brief's priority, and node ids make the result deterministic.
+- **Iterative deepening over node subsets with branch-and-bound; at most 30 candidate nodes and a 50 ms budget, then the best plan found or greedy, and the explanation says so.**
+  - Why: bounded time per request. It can cost optimality, never correctness.
+- **Idempotency claims commit on their own, so the other replica sees them.**
+  - Why: a replay on either replica finds the claim.
+- **A replay of an in-progress key polls every 50 ms for up to 10 s, then gets 409 REQUEST_IN_PROGRESS with Retry-After (not stored).**
+  - Why: most duplicates get the real answer; the rest are told to retry.
+- **/reservations claims have a 30 s lease and are taken over if their replica died; for /checkout, saga recovery writes the response.**
+  - Why: no key stays stuck in progress.
+- **A DB trigger stops a stored response from ever being overwritten.**
+  - Why: same key, same bytes, forever.
