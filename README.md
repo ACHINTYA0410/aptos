@@ -279,7 +279,7 @@ a measured gain. Row-lock waits on hot rows were not sampled under `load.py --ho
 - Authentication on `/admin/*`.
 
 ## How this was built
-I built this with Claude Code as an AI assistant, which the guidelines allow. The design
+I used an AI coding assistant, which the guidelines allow. The design
 decisions are mine and are recorded in `docs/decisions-notes.md`. I worked uncommitted at
 first, so the first 7 commits were made together at 19:42 on 8 Dec; later commits are
 incremental.
