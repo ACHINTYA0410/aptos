@@ -1,0 +1,11 @@
+| Table | Key columns | Invariant it protects |
+|---|---|---|
+| `nodes` | `id` PK; `type` CHECK WAREHOUSE/STORE; `lat`, `lon` range CHECKs | Allocation distances come from valid coordinates |
+| `stock` | PK `(node_id, sku)`; `initial`, `available`, `reserved`, `sold`, `safety_stock`; index on `sku` | `stock_units_conserved`: available + reserved + sold = initial. `stock_non_negative`: reserved >= 0 and sold >= 0. `stock_safety_kept`: available >= safety_stock. Together: zero oversell and safety stock never sold, enforced by Postgres on every write |
+| `reservations` | `id` PK; `status` CHECK HELD/CHECKING_OUT/CONSUMED/EXPIRED/RELEASED; `expires_at` (DB clock); partial index on `expires_at` WHERE HELD; `allocation_explanation` (V3) | Holds expire with no API call; only HELD rows are sweepable, so a CHECKING_OUT hold belongs to its saga alone |
+| `reservation_lines` | PK `(reservation_id, node_id, sku)`; FK `(node_id, sku)` -> `stock`; `qty > 0` | Release and sale move exactly the held units; reserved = sum of live holds (checked by `check_invariants.py`) |
+| `orders` | `id` PK; `reservation_id` UNIQUE FK; `idempotency_key` UNIQUE FK (V2); `state` CHECK (9 saga states); `lease_owner`, `lease_until`; `deadline_at`; `attempts`; `last_error`; partial index on `lease_until` for unfinished states | One order per reservation; one order per Idempotency-Key; one driver per saga at a time (lease fencing); unknown payments end by a deadline |
+| `order_events` | `id` identity PK; `order_id` FK; `from_state`, `to_state`, `at`, `detail` | Every transition is recorded in the same transaction as the state change (audit trail) |
+| `shipments` | `id` PK; `order_id` FK; `node_id` FK; UNIQUE `(order_id, node_id)` | One shipment per node per order; sold = units shipped (checked by `check_invariants.py`) |
+| `shipment_lines` | PK `(shipment_id, sku)`; `qty > 0` | Nothing ships in zero or negative quantity; one line per SKU per shipment |
+| `idempotency_keys` | `key` PK; `endpoint`; `request_hash` (SHA-256); `status` CHECK IN_PROGRESS/COMPLETED; `lease_until` (NULL for checkout); `response_code`; `response_body` bytea; CHECK `idempotency_response_iff_completed`; trigger `idempotency_keys_freeze_completed` | Same key -> byte-identical status and body; a stored response is written once and never overwritten; same key with another body -> 422 |

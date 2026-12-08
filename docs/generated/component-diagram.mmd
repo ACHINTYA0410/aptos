@@ -1,0 +1,85 @@
+flowchart LR
+    client([client / harness load.py]) --> nginx[nginx :8080<br/>round-robin, max_fails=1 fail_timeout=5s<br/>proxy_next_upstream error timeout]
+    nginx --> app1
+    nginx --> app2
+
+    subgraph app1 [app1 - Spring Boot, REPLICA_ID=app1]
+        direction TB
+        rc1[ReservationController<br/>POST /reservations]
+        cc1[CheckoutController + CheckoutService<br/>POST /checkout]
+        oc1[OrderController<br/>GET /orders/id, /orders/id/allocation]
+        ad1[HealthController, StockController,<br/>AllocationCompareController]
+        idem1[Idempotency]
+        rs1[ReservationService]
+        alloc1[OptimalAllocator<br/>+ GreedyAllocator fallback]
+        saga1[CheckoutSaga]
+        pay1[PaymentClient<br/>2 s timeout]
+        stock1[StockRepository]
+        sweep1[[ExpirySweeper<br/>@Scheduled 1 s]]
+        rec1[[RecoveryWorker<br/>@Scheduled 1 s]]
+        crash1[CrashSwitch<br/>CRASH_AT]
+        rc1 --> idem1 --> rs1
+        cc1 --> idem1
+        cc1 --> rs1
+        cc1 --> saga1
+        rs1 --> alloc1
+        rs1 --> stock1
+        saga1 --> stock1
+        saga1 --> pay1
+        saga1 --> idem1
+        saga1 --> crash1
+        rec1 --> saga1
+        sweep1 --> stock1
+    end
+
+    subgraph app2 [app2 - same image, REPLICA_ID=app2]
+        same2[same components as app1]
+    end
+
+    subgraph pg [postgres:16]
+        direction TB
+        t_nodes[(nodes)]
+        t_stock[(stock<br/>CHECK conserved, non-negative, safety)]
+        t_res[(reservations)]
+        t_rl[(reservation_lines)]
+        t_orders[(orders<br/>lease_owner, lease_until, deadline_at)]
+        t_ev[(order_events)]
+        t_sh[(shipments)]
+        t_sl[(shipment_lines)]
+        t_idem[(idempotency_keys<br/>trigger: COMPLETED is frozen)]
+        t_fly[(flyway_schema_history)]
+    end
+
+    app1 --> pg
+    app2 --> pg
+    pay1 --> mock
+    same2 --> mock
+
+    subgraph mock [mock-payment :8000 - FastAPI]
+        mapi[POST /charges, GET /charges/id,<br/>POST /refunds, /admin/*]
+        msql[(SQLite charges.db<br/>on volume 'charges')]
+        mapi --> msql
+    end
+
+    subgraph harness [harness/ - Python]
+        h1[seed.py]
+        h2[load.py]
+        h3[check_invariants.py]
+        h4[watch.py]
+        h5[crash_matrix.py / .sh]
+        h6[chaos.sh]
+        h7[alloc_bench.py]
+        h8[run_all.sh]
+    end
+
+    h1 --> pg
+    h2 --> nginx
+    h2 --> pg
+    h3 --> pg
+    h3 --> mapi
+    h4 --> pg
+    h5 --> nginx
+    h5 --> mapi
+    h5 -.->|recreate app1 with CRASH_AT| app1
+    h6 -.->|docker kill -s KILL| app1
+    h7 --> nginx

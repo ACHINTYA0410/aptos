@@ -1,0 +1,27 @@
+stateDiagram-v2
+    [*] --> PENDING: CheckoutSaga.create (same tx as Idempotency-Key claim)
+
+    PENDING --> RESERVATION_CONFIRMED: reservation HELD -> CHECKING_OUT (expires_at > now())
+    PENDING --> FAILED: hold expired / not HELD (409 RESERVATION_EXPIRED)
+
+    RESERVATION_CONFIRMED --> PAYMENT_PENDING: deadline_at = now() + 4 min, payment_ref = order id
+
+    PAYMENT_PENDING --> PAID: charge CHARGED
+    PAYMENT_PENDING --> PAYMENT_DECLINED: charge DECLINED, hold released (402)
+    PAYMENT_PENDING --> PAYMENT_UNKNOWN: timeout / provider error, or deadline passed (202, lease handed back 5 s)
+
+    PAYMENT_UNKNOWN --> PAID: query CHARGED
+    PAYMENT_UNKNOWN --> PAYMENT_DECLINED: query DECLINED or REFUNDED, hold released (402)
+    PAYMENT_UNKNOWN --> PAYMENT_PENDING: query NOT_FOUND, re-send charge with same id
+    PAYMENT_UNKNOWN --> PAYMENT_UNKNOWN: provider unreachable, or refund not confirmed (retry in 5 s)
+    PAYMENT_UNKNOWN --> FAILED: deadline passed, refund confirmed, hold released (409 CHECKOUT_FAILED)
+
+    PAID --> ALLOCATED: reservation CONSUMED, held units reserved -> sold, shipments written
+    PAID --> PAID: allocation failed, refund not confirmed yet (retry in 5 s)
+    PAID --> FAILED: allocation failed, refunded, hold released if possible (409 CHECKOUT_FAILED)
+
+    ALLOCATED --> CONFIRMED: 201 with shipments
+
+    CONFIRMED --> [*]
+    PAYMENT_DECLINED --> [*]
+    FAILED --> [*]
