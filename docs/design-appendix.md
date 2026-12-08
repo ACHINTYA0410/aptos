@@ -1,6 +1,6 @@
 # Design appendix
 
-Detail behind [design.md](design.md). All numbers are from the latest runs on 8 Dec 2026, on the
+Detail behind [design.md](design.md). All numbers are from the 8 Dec 2026 runs listed in the README, on the
 machine described in the README.
 
 ## A. Failure modes: full test names

@@ -157,7 +157,9 @@ Exact counts vary from run to run (payment outcomes and timing are random). The 
 checks, the 1,200 of 1,200 units sold and the 0 replay mismatches must not.
 
 ### run_all.sh
-All 10 steps PASS, exit 0 (latest run: from a fresh unzip of the submission zip, 8 Dec ~19:31):
+All 10 steps PASS, exit 0. The numbers below are from a run from a fresh unzip on 8 Dec at
+~19:31. The final submission zip was then run twice more (~20:22 and ~20:46), and all 10
+steps passed both times:
 ```
 === SUMMARY ===
 PASS  compose up
@@ -216,7 +218,7 @@ order (shipments first, then distance).
 
 ### Payment "unknown" and the mock's capacity
 Designed: 5% of charges time out with an unknown result. Measured share of paid checkouts that
-answered `202 PAYMENT_UNKNOWN` in a normal 5,000-checkout load: **5.3%** (29 of 544) in the latest
+answered `202 PAYMENT_UNKNOWN` in a normal 5,000-checkout load: **5.3%** (29 of 544) in that
 run. Before the mock was fixed it was 6.6-19.6%: the mock synced SQLite to disk on every charge on its
 event-loop thread, so bursts queued and our 2 s client timeout fired. Every unknown was
 resolved by recovery (no order left PAYMENT_UNKNOWN, reserved back to 0).
