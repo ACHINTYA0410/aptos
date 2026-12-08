@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: inventory
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: inventory
+    ports:
+      # Host port 15432, not 5432: a locally installed Postgres often owns 5432 (it does on
+      # the dev machine), and the harness would silently talk to the wrong server.
+      - "15432:5432"  # the harness reads Postgres directly (seed, invariant checker, watch)
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventory -d inventory"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mock-payment:
+    build: ./harness/mock_payment
+    environment:
+      MOCK_SEED: "42"
+    ports:
+      - "8000:8000"   # the harness forces outcomes and reconciles charges via /admin
+    volumes:
+      - charges:/data  # a restart must never forget a charge
+
+  app1: &app
+    build: ./app
+    image: aptos-inventory-app
+    environment:
+      REPLICA_ID: app1
+      DB_URL: jdbc:postgresql://postgres:5432/inventory
+      DB_USER: inventory
+      DB_PASSWORD: inventory
+      PAYMENT_URL: http://mock-payment:8000
+      CRASH_AT: ${CRASH_AT:-}   # crash matrix only: halt the JVM at this saga step
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-payment:
+        condition: service_started
+    restart: "no"   # a kill -9 must stay visible, not be papered over by Docker
+
+  app2:
+    <<: *app
+    environment:
+      REPLICA_ID: app2
+      DB_URL: jdbc:postgresql://postgres:5432/inventory
+      DB_USER: inventory
+      DB_PASSWORD: inventory
+      PAYMENT_URL: http://mock-payment:8000
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - app1
+      - app2
+
+volumes:
+  pgdata:
+  charges:

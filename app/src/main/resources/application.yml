@@ -1,0 +1,23 @@
+replica-id: ${REPLICA_ID:local}
+
+server:
+  port: 8080
+
+spring:
+  application:
+    name: inventory
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:15432/inventory}
+    username: ${DB_USER:inventory}
+    password: ${DB_PASSWORD:inventory}
+    hikari:
+      maximum-pool-size: 20
+
+payment:
+  url: ${PAYMENT_URL:http://localhost:8000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
