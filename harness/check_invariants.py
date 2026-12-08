@@ -2,7 +2,7 @@
 
 Prints a PASS/FAIL table and exits 1 if anything failed.
 
-Usage: python check_invariants.py [--payments] [--expect-no-reserved]
+Usage: python check_invariants.py [--payments] [--expect-no-reserved] [--expect-final]
 """
 import argparse
 import sys
@@ -54,6 +54,9 @@ CHECKS = [
 NO_RESERVED = ("reserved stock is 0 (all holds expired or resolved)", """
     SELECT node_id, sku, reserved FROM stock WHERE reserved <> 0""")
 
+ALL_FINAL = ("every order is final (CONFIRMED, PAYMENT_DECLINED or FAILED)", """
+    SELECT id, state FROM orders WHERE state NOT IN ('CONFIRMED', 'PAYMENT_DECLINED', 'FAILED')""")
+
 
 def payment_violations(db) -> list:
     """Money matches orders: CONFIRMED charged once and kept; anything else holds no money."""
@@ -74,9 +77,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--payments", action="store_true", help="also reconcile with the mock payment provider")
     parser.add_argument("--expect-no-reserved", action="store_true", help="assert reserved = 0 everywhere")
+    parser.add_argument("--expect-final", action="store_true", help="assert no order is still in progress")
     args = parser.parse_args()
 
-    checks = CHECKS + ([NO_RESERVED] if args.expect_no_reserved else [])
+    checks = (CHECKS + ([NO_RESERVED] if args.expect_no_reserved else [])
+              + ([ALL_FINAL] if args.expect_final else []))
     failed = 0
     with connect() as db:
         print(f"{'RESULT':<6}  CHECK")
